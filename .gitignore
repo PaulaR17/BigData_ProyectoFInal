@@ -1,0 +1,12 @@
+# Entorno virtual
+.venv/
+
+# CSV grandes
+*.csv
+
+# Spark / Python
+__pycache__/
+*.pyc
+
+# Logs
+*.log
