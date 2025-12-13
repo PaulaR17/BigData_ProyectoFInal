@@ -1,6 +1,12 @@
+import time
+import requests
 from pyspark.sql import SparkSession 
 from pyspark.sql.functions import avg, count, col, desc, asc, broadcast, sum, split, explode, trim, expr
 from pyspark.ml.recommendation import ALS
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
 
 
 spark = SparkSession.builder \
@@ -9,6 +15,90 @@ spark = SparkSession.builder \
     .config("spark.sql.shuffle.partitions", "32") \
     .config("spark.default.parallelism", "32") \
     .getOrCreate()
+
+console = Console()
+
+def jikan_full(anime_id):
+    url = f"https://api.jikan.moe/v4/anime/{anime_id}/full"
+    for _ in range(3):
+        r = requests.get(url, timeout=30)
+        if r.status_code == 200:
+            return r.json()
+        if r.status_code == 429:
+            time.sleep(2)
+            continue
+        time.sleep(1)
+    return None
+
+def show_anime_details(anime_id, name=None, english_name=None, tipo=None, pred=None):
+    data = jikan_full(anime_id)
+    if not data or "data" not in data or not data["data"]:
+        console.print(Panel(f"[red]No se pudo recuperar info de Jikan para ID {anime_id}[/red]"))
+        return
+
+    d = data["data"]
+
+    title = d.get("title") or name or "Unknown"
+    title_en = d.get("title_english") or english_name or "Unknown"
+    synopsis = d.get("synopsis") or "Sin sinopsis."
+    score = d.get("score")
+    episodes = d.get("episodes")
+    status = d.get("status")
+    year = None
+    if d.get("aired") and d["aired"].get("from"):
+        year = str(d["aired"]["from"])[:4]
+
+    img = None
+    if d.get("images") and d["images"].get("jpg"):
+        img = d["images"]["jpg"].get("large_image_url") or d["images"]["jpg"].get("image_url")
+
+    trailer = None
+    if d.get("trailer"):
+        trailer = d["trailer"].get("url") or d["trailer"].get("embed_url")
+
+    genres = []
+    if d.get("genres"):
+        genres = [g.get("name") for g in d["genres"] if g.get("name")]
+
+    studios = []
+    if d.get("studios"):
+        studios = [s.get("name") for s in d["studios"] if s.get("name")]
+
+    header = f"{anime_id} | {title}"
+    if tipo:
+        header += f"  ({tipo})"
+
+    info = Table(show_header=False, box=None, pad_edge=False)
+    info.add_column("k", style="bold")
+    info.add_column("v")
+
+    info.add_row("English:", str(title_en))
+    if year:
+        info.add_row("Year:", year)
+    if episodes is not None:
+        info.add_row("Episodes:", str(episodes))
+    if status:
+        info.add_row("Status:", str(status))
+    if score is not None:
+        info.add_row("Jikan score:", str(score))
+    if pred is not None:
+        info.add_row("Pred rating:", f"{pred:.4f}")
+
+    if genres:
+        info.add_row("Genres:", ", ".join(genres))
+    if studios:
+        info.add_row("Studios:", ", ".join(studios))
+
+    if img:
+        info.add_row("Image:", img)
+    if trailer:
+        info.add_row("Trailer:", trailer)
+
+    console.print(Panel(info, title=header, expand=False))
+    console.print(Panel(Text(synopsis), title="Synopsis", expand=False))
+
+    time.sleep(1)
+
 
 
 csvAnime = spark.read.csv("anime.csv", header=True, inferSchema=True, encoding="UTF-8", quote="\"", escape="\"")
@@ -103,21 +193,54 @@ anime_info = csvAnime.select(
 )
 
 recs_con_info = recs_ep_flat.join(broadcast(anime_info), on="anime_id", how="left")
+vistos_ep = ratings_ep.select("anime_id").distinct()
 
+recs_con_info = recs_con_info.join(
+    vistos_ep,
+    on="anime_id",
+    how="left_anti"
+)
 
-# --- TOP 5 TV ---
+top_tv = recs_con_info.where(col("Type") == "TV") \
+    .select("anime_id", "Name", "English_name", "pred_rating") \
+    .orderBy(desc("pred_rating")) \
+    .limit(5)
+
+top_movie = recs_con_info.where(col("Type") == "Movie") \
+    .select("anime_id", "Name", "English_name", "pred_rating") \
+    .orderBy(desc("pred_rating")) \
+    .limit(5)
+
 print("\nRECOMENDACIONES TOP 5 (TV) para EP (666666):")
-recs_con_info.where(col("Type") == "TV") \
-    .select("anime_id", "Name", "English_name", "pred_rating") \
-    .orderBy(desc("pred_rating")) \
-    .show(5, truncate=False)
+top_tv.show(truncate=False)
 
-# --- TOP 5 Movies ---
 print("\nRECOMENDACIONES TOP 5 (Movie) para EP (666666):")
-recs_con_info.where(col("Type") == "Movie") \
-    .select("anime_id", "Name", "English_name", "pred_rating") \
-    .orderBy(desc("pred_rating")) \
-    .show(5, truncate=False)
+top_movie.show(truncate=False)
+
+
+top_tv_list = top_tv.collect()
+top_movie_list = top_movie.collect()
+
+console.print(Panel("[bold]DETALLES DE LAS SERIES - TOP 5 TV[/bold]", expand=False))
+for r in top_tv_list:
+    show_anime_details(
+        anime_id=int(r["anime_id"]),
+        name=r["Name"],
+        english_name=r["English_name"],
+        tipo="TV",
+        pred=float(r["pred_rating"])
+    )
+
+console.print(Panel("[bold]DETALLES DE LAS PELIS- TOP 5 MOVIE[/bold]", expand=False))
+for r in top_movie_list:
+    show_anime_details(
+        anime_id=int(r["anime_id"]),
+        name=r["Name"],
+        english_name=r["English_name"],
+        tipo="Movie",
+        pred=float(r["pred_rating"])
+    )
+
 
 #mejor y peor valorados (media + nº valoraciones + join con anime)
 MIN_RATINGS = 500
