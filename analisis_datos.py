@@ -149,7 +149,7 @@ ratings_ep = csvValoracionesNuevo.select("user_id", "anime_id", "rating")
 
 ratings_final = ratings_total.unionByName(ratings_ep)
 
-# cast por seguridad (ALS lo agradece)
+# cast por seguridad
 ratings_final = ratings_final.select(
     col("user_id").cast("int").alias("user_id"),
     col("anime_id").cast("int").alias("anime_id"),
@@ -157,7 +157,7 @@ ratings_final = ratings_final.select(
 ).where(col("rating").isNotNull()) \
  .where(col("rating") >= 0)
 
-# --- ALS: entrenar modelo ---
+#ALS:entrenar modelo
 als = ALS(
     userCol="user_id",
     itemCol="anime_id",
@@ -172,7 +172,7 @@ als = ALS(
 ratings_train = ratings_final.sample(withReplacement=False, fraction=0.10, seed=42)
 model = als.fit(ratings_train)
 
-# --- ALS: recomendaciones para EP ---
+#recomendaciones para EP
 usuarios_objetivo = spark.createDataFrame([(EP_USER_ID,)], ["user_id"])
 recs_ep = model.recommendForUserSubset(usuarios_objetivo, 100)
 # --- ALS: aplanar recomendaciones y unir con info de anime ---
